@@ -1,0 +1,105 @@
+name: Kubernetes CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - main
+
+  workflow_dispatch:
+    inputs:
+      namespace:
+        description: "Select Kubernetes namespace"
+        required: true
+        type: choice
+        options:
+          - dev
+          - staging
+          - production
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy using Helm
+    runs-on: ubuntu-latest
+
+    steps:
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+
+      - name: Validate Helm Chart
+        run: |
+          helm lint ./helm/nginx-app
+
+      - name: Configure SSH
+        env:
+          SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+        run: |
+          mkdir -p ~/.ssh
+
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+
+          chmod 600 ~/.ssh/id_ed25519
+
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+
+      - name: Configure Kubernetes
+        env:
+          KUBECONFIG_DATA: ${{ secrets.K3S_KUBECONFIG }}
+        run: |
+          mkdir -p ~/.kube
+
+          printf '%s' "$KUBECONFIG_DATA" > ~/.kube/config
+
+          chmod 600 ~/.kube/config
+
+      - name: Establish SSH Tunnel
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          ssh -f -N \
+            -i ~/.ssh/id_ed25519 \
+            -o ExitOnForwardFailure=yes \
+            -o ServerAliveInterval=30 \
+            -L 6443:127.0.0.1:6443 \
+            "$EC2_USER@$EC2_HOST"
+
+      - name: Verify Kubernetes Connection
+        run: |
+          kubectl get nodes
+          kubectl get namespaces
+
+      - name: Create Namespace
+        env:
+          NAMESPACE: ${{ github.event.inputs.namespace || 'dev' }}
+        run: |
+          kubectl create namespace "$NAMESPACE" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Deploy Helm Chart
+        env:
+          NAMESPACE: ${{ github.event.inputs.namespace || 'dev' }}
+        run: |
+          helm upgrade --install nginx-app ./helm/nginx-app \
+            --namespace "$NAMESPACE" \
+            --create-namespace \
+            --wait \
+            --timeout 180s
+
+      - name: Verify Deployment
+        env:
+          NAMESPACE: ${{ github.event.inputs.namespace || 'dev' }}
+        run: |
+          kubectl get pods -n "$NAMESPACE"
+          kubectl get services -n "$NAMESPACE"
+          helm list -n "$NAMESPACE"

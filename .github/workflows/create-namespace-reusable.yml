@@ -4,28 +4,26 @@ on:
   workflow_call:
     inputs:
       namespace:
-        description: "Kubernetes namespace name"
+        description: Kubernetes namespace name
         required: true
         type: string
 
     secrets:
       EC2_HOST:
         required: true
+
       EC2_USER:
         required: true
+
       EC2_SSH_KEY:
-        required: true
-      K3S_KUBECONFIG:
         required: true
 
 jobs:
   create-namespace:
-    name: Create Kubernetes Namespace
     runs-on: ubuntu-latest
 
     steps:
 
-      # STEP 1: Validate Namespace
       - name: Validate Namespace
         shell: bash
         env:
@@ -37,131 +35,53 @@ jobs:
             exit 1
           fi
 
-          echo "Namespace validation successful: $NAMESPACE"
+          echo "Namespace validation successful"
 
-
-      # STEP 2: Configure SSH
       - name: Configure SSH
-        shell: bash
         env:
-          SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
         run: |
-          mkdir -p "$HOME/.ssh"
-          chmod 700 "$HOME/.ssh"
 
-          if [[ -z "$SSH_KEY" ]]; then
-            echo "SSH private key is missing"
-            exit 1
-          fi
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
 
-          printf '%s\n' "$SSH_KEY" > "$HOME/.ssh/id_rsa"
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/id_rsa
 
-          chmod 600 "$HOME/.ssh/id_rsa"
+          chmod 600 ~/.ssh/id_rsa
 
-          echo "SSH configuration completed"
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
 
-
-      # STEP 3: Establish SSH Tunnel
-      - name: Establish SSH Tunnel
-        shell: bash
+      - name: Verify EC2 SSH Connection
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
           EC2_USER: ${{ secrets.EC2_USER }}
         run: |
-          if [[ -z "$EC2_HOST" || -z "$EC2_USER" ]]; then
-            echo "EC2 connection details are missing"
-            exit 1
-          fi
 
-          ssh -f -N \
-            -i "$HOME/.ssh/id_rsa" \
-            -o StrictHostKeyChecking=accept-new \
-            -o IdentitiesOnly=yes \
-            -o BatchMode=yes \
-            -o ExitOnForwardFailure=yes \
-            -o ServerAliveInterval=30 \
-            -o ServerAliveCountMax=3 \
-            -L 127.0.0.1:16443:127.0.0.1:6443 \
-            "$EC2_USER@$EC2_HOST"
+          ssh -i ~/.ssh/id_rsa \
+            "$EC2_USER@$EC2_HOST" \
+            "hostname && sudo k3s kubectl get nodes"
 
-          echo "SSH tunnel established successfully"
-
-
-      # STEP 4: Install kubectl
-      - name: Install kubectl
-        uses: azure/setup-kubectl@v4
-        with:
-          version: latest
-
-
-      # STEP 5: Configure Kubernetes
-      - name: Configure Kubernetes
-        shell: bash
+      - name: Create Kubernetes Namespace
         env:
-          KUBECONFIG_CONTENT: ${{ secrets.K3S_KUBECONFIG }}
-        run: |
-          mkdir -p "$HOME/.kube"
-
-          if [[ -z "$KUBECONFIG_CONTENT" ]]; then
-            echo "Kubernetes configuration is missing"
-            exit 1
-          fi
-
-          printf '%s\n' "$KUBECONFIG_CONTENT" \
-            > "$HOME/.kube/config"
-
-          chmod 600 "$HOME/.kube/config"
-
-          # Identify the cluster in kubeconfig
-          CLUSTER_NAME=$(kubectl config view \
-            -o jsonpath='{.clusters[0].name}')
-
-          if [[ -z "$CLUSTER_NAME" ]]; then
-            echo "No Kubernetes cluster found in kubeconfig"
-            exit 1
-          fi
-
-          # Update Kubernetes API endpoint
-          kubectl config set-cluster "$CLUSTER_NAME" \
-            --server=https://127.0.0.1:16443
-
-          echo "Kubernetes configuration completed"
-
-
-      # STEP 6: Verify Kubernetes Connection
-      - name: Verify Kubernetes Connection
-        shell: bash
-        run: |
-          echo "Checking Kubernetes connection..."
-
-          kubectl get nodes
-
-          echo "Kubernetes connection successful"
-
-
-      # STEP 7: Create Namespace
-      - name: Create Namespace
-        shell: bash
-        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
           NAMESPACE: ${{ inputs.namespace }}
         run: |
-          echo "Creating namespace: $NAMESPACE"
 
-          kubectl create namespace "$NAMESPACE" \
-            --dry-run=client -o yaml | kubectl apply -f -
+          ssh -i ~/.ssh/id_rsa \
+            "$EC2_USER@$EC2_HOST" \
+            "sudo k3s kubectl create namespace $NAMESPACE --dry-run=client -o yaml | sudo k3s kubectl apply -f -"
 
-          echo "Namespace creation command completed"
-
-
-      # STEP 8: Verify Namespace
       - name: Verify Namespace
-        shell: bash
         env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
           NAMESPACE: ${{ inputs.namespace }}
         run: |
-          kubectl get namespace "$NAMESPACE"
 
-          echo "=================================="
+          ssh -i ~/.ssh/id_rsa \
+            "$EC2_USER@$EC2_HOST" \
+            "sudo k3s kubectl get namespace $NAMESPACE"
+
           echo "Namespace created successfully!"
-          echo "Namespace: $NAMESPACE"
-          echo "=================================="

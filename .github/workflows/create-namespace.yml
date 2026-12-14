@@ -1,0 +1,21 @@
+name: Create Kubernetes Namespace
+
+on:
+  workflow_dispatch:
+
+    inputs:
+      namespace:
+        description: Enter Kubernetes namespace name
+        required: true
+        type: string
+
+jobs:
+
+  create-namespace:
+
+    uses: ./.github/workflows/create-namespace-reusable.yml
+
+    with:
+      namespace: ${{ inputs.namespace }}
+
+    secrets: inherit

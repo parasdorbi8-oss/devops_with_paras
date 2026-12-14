@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       namespace:
-        description: Kubernetes namespace name
+        description: "Kubernetes namespace name"
         required: true
         type: string
 
@@ -20,24 +20,25 @@ on:
 
 jobs:
   create-namespace:
-
+    name: Create Kubernetes Namespace
     runs-on: ubuntu-latest
 
     steps:
-
+      # 1. Validate namespace
       - name: Validate Namespace
         shell: bash
         env:
           NAMESPACE: ${{ inputs.namespace }}
         run: |
-          if [[ ! "$NAMESPACE" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || \
+          if [[ ! "$NAMESPACE" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] ||
              [[ ${#NAMESPACE} -gt 63 ]]; then
             echo "Invalid Kubernetes namespace name"
             exit 1
           fi
 
-          echo "Creating namespace: $NAMESPACE"
+          echo "Namespace validation successful: $NAMESPACE"
 
+      # 2. Configure SSH
       - name: Configure SSH
         env:
           SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
@@ -51,6 +52,7 @@ jobs:
 
           ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
 
+      # 3. Establish SSH tunnel
       - name: Establish SSH Tunnel
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
@@ -59,28 +61,39 @@ jobs:
           ssh -f -N \
             -L 16443:127.0.0.1:6443 \
             -i ~/.ssh/id_rsa \
+            -o StrictHostKeyChecking=yes \
             -o ExitOnForwardFailure=yes \
+            -o ServerAliveInterval=30 \
             "$EC2_USER@$EC2_HOST"
 
+          echo "SSH tunnel established successfully"
+
+      # 4. Configure Kubernetes
       - name: Configure Kubernetes
         env:
           KUBECONFIG_CONTENT: ${{ secrets.K3S_KUBECONFIG }}
         run: |
           mkdir -p ~/.kube
 
-          printf '%s' "$KUBECONFIG_CONTENT" \
-            > ~/.kube/config
+          printf '%s\n' "$KUBECONFIG_CONTENT" > ~/.kube/config
 
           chmod 600 ~/.kube/config
 
-          kubectl config set-cluster default \
-            --server=https://127.0.0.1:16443 \
-            --kubeconfig=~/.kube/config
+          CLUSTER_NAME=$(kubectl config view \
+            --minify \
+            -o jsonpath='{.clusters[0].name}')
 
+          kubectl config set-cluster "$CLUSTER_NAME" \
+            --server=https://127.0.0.1:16443
+
+      # 5. Verify Kubernetes connection
       - name: Verify Kubernetes Connection
         run: |
           kubectl get nodes
 
+          echo "Successfully connected to Kubernetes cluster"
+
+      # 6. Create namespace
       - name: Create Namespace
         env:
           NAMESPACE: ${{ inputs.namespace }}
@@ -88,6 +101,7 @@ jobs:
           kubectl create namespace "$NAMESPACE" \
             --dry-run=client -o yaml | kubectl apply -f -
 
+      # 7. Verify namespace
       - name: Verify Namespace
         env:
           NAMESPACE: ${{ inputs.namespace }}

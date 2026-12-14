@@ -10,7 +10,7 @@ on:
 
 jobs:
   create-namespace:
-    uses: ./.github/workflows/reusable.yaml
+    uses: ./.github/workflows/reusable.yml
 
     with:
       namespace: ${{ inputs.namespace }}

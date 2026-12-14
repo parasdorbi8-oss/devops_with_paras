@@ -1,0 +1,97 @@
+name: Reusable Kubernetes Namespace Creation
+
+on:
+  workflow_call:
+    inputs:
+      namespace:
+        description: Kubernetes namespace name
+        required: true
+        type: string
+
+    secrets:
+      EC2_HOST:
+        required: true
+      EC2_USER:
+        required: true
+      EC2_SSH_KEY:
+        required: true
+      K3S_KUBECONFIG:
+        required: true
+
+jobs:
+  create-namespace:
+
+    runs-on: ubuntu-latest
+
+    steps:
+
+      - name: Validate Namespace
+        shell: bash
+        env:
+          NAMESPACE: ${{ inputs.namespace }}
+        run: |
+          if [[ ! "$NAMESPACE" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || \
+             [[ ${#NAMESPACE} -gt 63 ]]; then
+            echo "Invalid Kubernetes namespace name"
+            exit 1
+          fi
+
+          echo "Creating namespace: $NAMESPACE"
+
+      - name: Configure SSH
+        env:
+          SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+
+      - name: Establish SSH Tunnel
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          ssh -f -N \
+            -L 16443:127.0.0.1:6443 \
+            -i ~/.ssh/id_rsa \
+            -o ExitOnForwardFailure=yes \
+            "$EC2_USER@$EC2_HOST"
+
+      - name: Configure Kubernetes
+        env:
+          KUBECONFIG_CONTENT: ${{ secrets.K3S_KUBECONFIG }}
+        run: |
+          mkdir -p ~/.kube
+
+          printf '%s' "$KUBECONFIG_CONTENT" \
+            > ~/.kube/config
+
+          chmod 600 ~/.kube/config
+
+          kubectl config set-cluster default \
+            --server=https://127.0.0.1:16443 \
+            --kubeconfig=~/.kube/config
+
+      - name: Verify Kubernetes Connection
+        run: |
+          kubectl get nodes
+
+      - name: Create Namespace
+        env:
+          NAMESPACE: ${{ inputs.namespace }}
+        run: |
+          kubectl create namespace "$NAMESPACE" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Verify Namespace
+        env:
+          NAMESPACE: ${{ inputs.namespace }}
+        run: |
+          kubectl get namespace "$NAMESPACE"
+
+          echo "Namespace $NAMESPACE created successfully!"
